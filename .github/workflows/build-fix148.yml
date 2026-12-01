@@ -1,0 +1,43 @@
+name: GTA Polska FIX148
+on:
+  push:
+    paths: ['wydania/FIX148/ready.txt']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify Windows installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = Join-Path $PWD 'wydania/FIX148'
+          $work = Join-Path $env:RUNNER_TEMP 'gta-build'
+          $payload = Join-Path $work 'payload'
+          New-Item -ItemType Directory -Force $payload | Out-Null
+          gh release download FIX147 --pattern '*Setup.exe' --pattern aktualizacja.json --dir $work
+          if ($LASTEXITCODE) {throw 'Download failed'}
+          $old = Get-Content "$work/aktualizacja.json" -Raw | ConvertFrom-Json
+          $exe = "$work/GTA_POLSKA_FIX147_Setup.exe"
+          if ((Get-FileHash $exe).Hash -ne $old.sha256) {throw 'Incorrect base installer'}
+          $proc = Start-Process $exe -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$payload`"" -PassThru -Wait
+          if ($proc.ExitCode) {throw 'Base installation failed'}
+          Get-ChildItem "$payload/unins*" -File | Remove-Item
+          python "$files/merge.py" "$payload/GTA_POLSKA.pck" "$files/resources.b64"
+          if ($LASTEXITCODE) {throw 'Package merge failed'}
+          $proc = Start-Process "$payload/GTA_POLSKA.exe" -WorkingDirectory $payload -ArgumentList "--headless --quit-after 10 --log-file `"$work/test.log`"" -PassThru -Wait
+          $log = Get-Content "$work/test.log" -Raw
+          if ($proc.ExitCode -or $log -notmatch 'GTA_POLSKA_FIX148_SCENE_READY' -or $log -match '(?m)^SCRIPT ERROR:') {throw "Runtime test failed: $log"}
+          & "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" "/DPayload=$payload" "/O$work" "$files/setup.iss"
+          if ($LASTEXITCODE) {throw 'Inno Setup failed'}
+          $installer = "$work/GTA_POLSKA_FIX148_Setup.exe"
+          @{product='GTA_POLSKA'; fix=148; version='0.2.87'; installer='GTA_POLSKA_FIX148_Setup.exe'; sha256=(Get-FileHash $installer).Hash} | ConvertTo-Json | Set-Content "$work/aktualizacja.json" -Encoding utf8NoBOM
+          gh release create FIX148 --draft --title "GTA POLSKA 0.2.87 FIX148" --notes "Bielany: zabudowa OSM, wolne torowiska i warszawskie barwy autobusow." $installer "$work/aktualizacja.json"
+          if ($LASTEXITCODE) {throw 'Draft release failed'}
+          gh release edit FIX148 --draft=false --latest
+          if ($LASTEXITCODE) {throw 'Publication failed'}
